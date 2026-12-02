@@ -1,0 +1,29 @@
+# Git & VCS
+.git
+.gitignore
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Documentation & logs
+doc/
+*.md
+*.html
+*.pdf
+*.rtf
+
+# Local build & test artifacts
+bin/
+coverage.out
+coverage.html
+test_build
+test_server
+*.exe
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
