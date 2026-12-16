@@ -1,6 +1,7 @@
-package handlers
+package handlers_test
 
 import (
+	"github.com/smarttransit/sms-auth-backend/internal/handlers"
 	"bytes"
 	"encoding/json"
 	"net/http"
@@ -31,7 +32,7 @@ func setupTokenTestDB(t *testing.T) (*sqlx.DB, sqlmock.Sqlmock) {
 	return sqlxDB, mock
 }
 
-func setupTokenTestHandler(db *sqlx.DB) (*AuthHandler, *jwt.Service) {
+func setupTokenTestHandler(db *sqlx.DB) (*handlers.AuthHandler, *jwt.Service) {
 	jwtService := jwt.NewService("test-secret", "test-refresh-secret", 1*time.Hour, 7*24*time.Hour)
 	otpService := services.NewOTPService(nil)
 	phoneValidator := validator.NewPhoneValidator()
@@ -54,13 +55,14 @@ func setupTokenTestHandler(db *sqlx.DB) (*AuthHandler, *jwt.Service) {
 		},
 	}
 
-	auditService := services.NewAuditService(nil)
+	postgresDB := &database.PostgresDB{DB: db}
+	auditService := services.NewAuditService(postgresDB)
 	notificationService := services.NewNotificationService(nil, database.NewUserSessionRepository(db), database.NewLoungeRepository(db), nil)
 	passengerRepository := database.NewPassengerRepository(db)
 	loungeRepository := database.NewLoungeRepository(db)
 	userSessionRepository := database.NewUserSessionRepository(db)
 
-	handler := NewAuthHandler(jwtService, otpService, phoneValidator, rateLimitService, auditService, notificationService, userRepository, passengerRepository, refreshTokenRepository, userSessionRepository, smsGateway, cfg, loungeRepository)
+	handler := handlers.NewAuthHandler(jwtService, otpService, phoneValidator, rateLimitService, auditService, notificationService, userRepository, passengerRepository, refreshTokenRepository, userSessionRepository, smsGateway, cfg, loungeRepository)
 	return handler, jwtService
 }
 
@@ -100,7 +102,7 @@ func TestRefreshToken_RevokedToken(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 
-	reqBody := RefreshTokenRequest{
+	reqBody := handlers.RefreshTokenRequest{
 		RefreshToken: refreshToken,
 	}
 	body, _ := json.Marshal(reqBody)
@@ -111,7 +113,7 @@ func TestRefreshToken_RevokedToken(t *testing.T) {
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 
-	var response ErrorResponse
+	var response handlers.ErrorResponse
 	err = json.Unmarshal(w.Body.Bytes(), &response)
 	require.NoError(t, err)
 
@@ -128,7 +130,7 @@ func TestRefreshToken_InvalidToken(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 
-	reqBody := RefreshTokenRequest{
+	reqBody := handlers.RefreshTokenRequest{
 		RefreshToken: "invalid-token",
 	}
 	body, _ := json.Marshal(reqBody)
@@ -139,7 +141,7 @@ func TestRefreshToken_InvalidToken(t *testing.T) {
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 
-	var response ErrorResponse
+	var response handlers.ErrorResponse
 	err := json.Unmarshal(w.Body.Bytes(), &response)
 	require.NoError(t, err)
 
@@ -156,7 +158,7 @@ func TestRefreshToken_MissingToken(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 
-	reqBody := RefreshTokenRequest{
+	reqBody := handlers.RefreshTokenRequest{
 		// Missing refresh token
 	}
 	body, _ := json.Marshal(reqBody)
@@ -167,7 +169,7 @@ func TestRefreshToken_MissingToken(t *testing.T) {
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 
-	var response ErrorResponse
+	var response handlers.ErrorResponse
 	err := json.Unmarshal(w.Body.Bytes(), &response)
 	require.NoError(t, err)
 
@@ -188,6 +190,15 @@ func TestLogout_LogoutAll(t *testing.T) {
 		WithArgs(sqlmock.AnyArg(), userID).
 		WillReturnResult(sqlmock.NewResult(0, 3)) // Revoked 3 tokens
 
+	// Mock deactivate all user sessions
+	mock.ExpectExec("UPDATE user_sessions").
+		WithArgs(sqlmock.AnyArg(), userID).
+		WillReturnResult(sqlmock.NewResult(0, 1))
+
+	// Mock audit log insert
+	mock.ExpectExec("INSERT INTO audit_logs").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -201,7 +212,7 @@ func TestLogout_LogoutAll(t *testing.T) {
 	}
 	c.Set(middleware.UserContextKey, userCtx)
 
-	reqBody := LogoutRequest{
+	reqBody := handlers.LogoutRequest{
 		LogoutAll: true,
 	}
 	body, _ := json.Marshal(reqBody)
@@ -236,6 +247,10 @@ func TestLogout_SpecificToken(t *testing.T) {
 	mock.ExpectExec("UPDATE refresh_tokens SET revoked").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
+	// Mock audit log insert
+	mock.ExpectExec("INSERT INTO audit_logs").
+		WillReturnResult(sqlmock.NewResult(1, 1))
+
 	gin.SetMode(gin.TestMode)
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
@@ -249,7 +264,7 @@ func TestLogout_SpecificToken(t *testing.T) {
 	}
 	c.Set(middleware.UserContextKey, userCtx)
 
-	reqBody := LogoutRequest{
+	reqBody := handlers.LogoutRequest{
 		RefreshToken: refreshToken,
 		LogoutAll:    false,
 	}
@@ -280,7 +295,7 @@ func TestLogout_NoUserContext(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	// No user context set
 
-	reqBody := LogoutRequest{
+	reqBody := handlers.LogoutRequest{
 		LogoutAll: true,
 	}
 	body, _ := json.Marshal(reqBody)
@@ -291,7 +306,7 @@ func TestLogout_NoUserContext(t *testing.T) {
 
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 
-	var response ErrorResponse
+	var response handlers.ErrorResponse
 	err := json.Unmarshal(w.Body.Bytes(), &response)
 	require.NoError(t, err)
 
